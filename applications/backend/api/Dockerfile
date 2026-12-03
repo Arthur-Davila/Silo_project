@@ -1,18 +1,12 @@
-FROM python:3.12-slim
+FROM python:3.11-slim
 
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --default-timeout=1000 --retries 5 -r requirements.txt
 
-COPY storage.py api.py ./
-
-RUN useradd --system --uid 10001 app \
-    && mkdir -p /data \
-    && chown -R app:app /app /data
-
-USER app
+COPY . .
 
 EXPOSE 3001
 
-CMD ["python", "api.py"]
+CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "3001"]

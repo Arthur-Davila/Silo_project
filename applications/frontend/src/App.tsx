@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTelemetry } from "./useTelemetry";
+import { telemetryApi } from "./api";
 
 type IconName =
   | "grid"
@@ -175,22 +176,35 @@ function Logo({ compact = false }: { compact?: boolean }) {
   );
 }
 
-const navItems: { label: string; icon: IconName }[] = [
-  { label: "Visão geral", icon: "grid" },
-  { label: "Monitoramento", icon: "pulse" },
-  { label: "Análise de IA", icon: "brain" },
-  { label: "Histórico", icon: "history" },
-  { label: "Configurações", icon: "settings" },
+const navItems: { label: string; icon: IconName; target: string }[] = [
+  { label: "Visão geral", icon: "grid", target: "overview" },
+  { label: "Monitoramento", icon: "pulse", target: "monitoring" },
+  { label: "Análise de IA", icon: "brain", target: "analysis" },
+  { label: "Histórico", icon: "history", target: "history" },
+  { label: "Configurações", icon: "settings", target: "settings" },
 ];
+
+type ScreenTarget = (typeof navItems)[number]["target"];
+
+function getScreenFromHash(): ScreenTarget {
+  const target = window.location.hash.slice(1);
+  return navItems.some((item) => item.target === target)
+    ? (target as ScreenTarget)
+    : "overview";
+}
 
 function Sidebar({
   open,
   close,
   online,
+  activeTarget,
+  navigate,
 }: {
   open: boolean;
   close: () => void;
   online: boolean;
+  activeTarget: string;
+  navigate: (target: string) => void;
 }) {
   return (
     <>
@@ -199,11 +213,17 @@ function Sidebar({
         <Logo />
         <div className="side-label">PLATAFORMA</div>
         <nav>
-          {navItems.map((item, index) => (
-            <button key={item.label} className={index === 0 ? "active" : ""} onClick={close}>
+          {navItems.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className={activeTarget === item.target ? "active" : ""}
+              aria-current={activeTarget === item.target ? "page" : undefined}
+              onClick={() => navigate(item.target)}
+            >
               <Icon name={item.icon} />
               <span>{item.label}</span>
-              {index === 0 && <i />}
+              {activeTarget === item.target && <i />}
             </button>
           ))}
         </nav>
@@ -336,7 +356,13 @@ function Chart({
   const visible = values;
   const visibleSecond = secondValues;
   const hasSecondValues = Boolean(visibleSecond?.length);
-  const ticks = [max, (max + min) / 2, min];
+  const plotted = [...visible, ...(visibleSecond ?? [])].filter(Number.isFinite);
+  const dataMin = plotted.length ? Math.min(...plotted) : min;
+  const dataMax = plotted.length ? Math.max(...plotted) : max;
+  const span = dataMax - dataMin || Math.max(Math.abs(dataMax) * 0.1, 1);
+  const chartMin = Math.min(min, dataMin - span * 0.08);
+  const chartMax = Math.max(max, dataMax + span * 0.08);
+  const ticks = [chartMax, (chartMax + chartMin) / 2, chartMin];
   return (
     <article className="chart-card">
       <div className="chart-head">
@@ -384,11 +410,11 @@ function Chart({
           {visible.length > 1 ? (
             <>
               <path
-                d={`${makePath(visible, min, max)} L 640 190 L 0 190 Z`}
+                d={`${makePath(visible, chartMin, chartMax)} L 640 190 L 0 190 Z`}
                 fill={`url(#area-${title.replace(/\s/g, "")})`}
               />
               <path
-                d={makePath(visible, min, max)}
+                d={makePath(visible, chartMin, chartMax)}
                 fill="none"
                 stroke={color}
                 strokeWidth="2.5"
@@ -402,7 +428,7 @@ function Chart({
           ) : null}
           {hasSecondValues && (
             <path
-              d={makePath(visibleSecond!, min, max)}
+              d={makePath(visibleSecond!, chartMin, chartMax)}
               fill="none"
               stroke={secondColor}
               strokeWidth="2"
@@ -413,7 +439,7 @@ function Chart({
           {visible.length > 0 && (
             <circle
               cx="640"
-              cy={190 - ((visible.at(-1)! - min) / (max - min)) * 190}
+              cy={190 - ((visible.at(-1)! - chartMin) / (chartMax - chartMin)) * 190}
               r="4"
               fill={color}
               stroke="#151f30"
@@ -545,10 +571,37 @@ export default function App() {
   const [period, setPeriod] = useState(24);
   const [menuOpen, setMenuOpen] = useState(false);
   const [now, setNow] = useState(new Date());
+  const [activeTarget, setActiveTarget] = useState<ScreenTarget>(getScreenFromHash);
+  const [training, setTraining] = useState(false);
+  const [trainingMessage, setTrainingMessage] = useState<string | null>(null);
   const { health, latest, recent, chartReadings, error } = useTelemetry(period);
+  const navigate = (target: string) => {
+    const nextTarget = navItems.find((item) => item.target === target)?.target;
+    if (!nextTarget) return;
+    setActiveTarget(nextTarget);
+    window.location.hash = nextTarget;
+    setMenuOpen(false);
+  };
+  const trainModel = async () => {
+    setTraining(true);
+    setTrainingMessage(null);
+    try {
+      const result = await telemetryApi.train();
+      setTrainingMessage(result.ok ? `Modelo treinado com ${result.amostras_usadas} janelas de 30 segundos.` : result.erro ?? "Não foi possível treinar o modelo.");
+    } catch (trainError) {
+      setTrainingMessage(trainError instanceof Error ? trainError.message : "Falha ao treinar o modelo.");
+    } finally {
+      setTraining(false);
+    }
+  };
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
+  }, []);
+  useEffect(() => {
+    const syncScreen = () => setActiveTarget(getScreenFromHash());
+    window.addEventListener("hashchange", syncScreen);
+    return () => window.removeEventListener("hashchange", syncScreen);
   }, []);
   const currentDelta =
     latest?.diferenca ??
@@ -574,12 +627,20 @@ export default function App() {
     .filter((value): value is number => value !== null);
   const mqttConnected = health?.mqttConnected ?? false;
   const deviceConnected =
-    mqttConnected && latest !== null && now.getTime() - latest.receivedAt < 15000;
+    mqttConnected && latest !== null && now.getTime() - latest.receivedAt < 45000;
   const readingAge = formatTimeAgo(latest?.receivedAt ?? null, now.getTime());
+  const pageTitles: Record<string, { title: string; description: string }> = {
+    overview: { title: "Visão geral do silo", description: "Resumo das condições atuais de armazenamento" },
+    monitoring: { title: "Monitoramento", description: "Acompanhe as leituras dos sensores em tempo real" },
+    analysis: { title: "Análise de IA", description: "Classificação das leituras e ferramentas do modelo" },
+    history: { title: "Histórico", description: "Consulte as últimas leituras registradas" },
+    settings: { title: "Configurações", description: "Conexões e armazenamento do sistema" },
+  };
+  const page = pageTitles[activeTarget] ?? pageTitles.overview;
 
   return (
     <div className="app-shell">
-      <Sidebar open={menuOpen} close={() => setMenuOpen(false)} online={deviceConnected} />
+      <Sidebar open={menuOpen} close={() => setMenuOpen(false)} online={deviceConnected} activeTarget={activeTarget} navigate={navigate} />
       <main>
         <header className="topbar">
           <button className="menu-button" onClick={() => setMenuOpen(true)} aria-label="Abrir menu">
@@ -587,8 +648,8 @@ export default function App() {
           </button>
           <div className="page-title">
             <span className="eyebrow">SILO EXPERIMENTAL 01</span>
-            <h1>Visão Geral do Silo</h1>
-            <p>Monitoramento inteligente das condições de armazenamento</p>
+            <h1>{page.title}</h1>
+            <p>{page.description}</p>
           </div>
           <div className="header-status">
             <StatusChip
@@ -627,7 +688,7 @@ export default function App() {
           </div>
         </header>
 
-        <div className="content">
+        <div className="content" id={activeTarget}>
           <div className="demo-notice">
             <span>
               <Icon name={error || !mqttConnected ? "alert" : "radio"} size={15} />
@@ -652,7 +713,7 @@ export default function App() {
             </p>
           </div>
 
-          <section className="metrics-grid">
+          {(activeTarget === "overview" || activeTarget === "monitoring") && <section className="metrics-grid">
             <MetricCard
               icon="thermometer"
               label="Temperatura dos grãos"
@@ -693,9 +754,9 @@ export default function App() {
               tone="yellow"
               live={latest !== null}
             />
-          </section>
+          </section>}
 
-          <section className="monitor-section">
+          {(activeTarget === "overview" || activeTarget === "monitoring") && <section className="monitor-section" id="monitoring">
             <div className="section-heading">
               <div>
                 <span className="eyebrow">TELEMETRIA</span>
@@ -751,24 +812,27 @@ export default function App() {
                 labels={["Δ térmico"]}
               />
             </div>
-          </section>
+          </section>}
 
-          <section className="analysis-grid">
+          {activeTarget === "analysis" && <section className="analysis-grid" id="analysis">
             <article className="ai-panel">
               <div className="ai-header">
                 <div className="ai-title">
                   <span>
-                    <Icon name="history" size={23} />
+                    <Icon name="brain" size={23} />
                   </span>
                   <div>
-                    <span className="eyebrow">BANCO DE DADOS</span>
-                    <h2>Armazenamento de telemetria</h2>
+                    <span className="eyebrow">ANÁLISE A CADA 30 S</span>
+                    <h2>Análise inteligente das leituras</h2>
                   </div>
                 </div>
                 <span className="monitoring">
                   <i />
                   {mqttConnected ? "Recebendo MQTT" : "Aguardando MQTT"}
                 </span>
+                <button className="outline-button" onClick={trainModel} disabled={training}>
+                  {training ? "Treinando…" : "Treinar modelo de IA"}
+                </button>
               </div>
               <div className="ai-content">
                 <div className="anomaly-score">
@@ -791,45 +855,45 @@ export default function App() {
                       <small>/ 12</small>
                     </div>
                   </div>
-                  <span>LEITURAS RECENTES</span>
-                  <span className="demo-badge">SQLite persistente</span>
+                  <span>JANELAS ANALISADAS</span>
+                  <span className="demo-badge">{latest?.status ?? "Sem classificação"}</span>
                 </div>
                 <div className="anomaly-detail">
                   <div className="model-row">
                     <div>
-                      <small>BANCO DE DADOS</small>
-                      <strong>SQLite em volume Docker</strong>
+                      <small>RESULTADO DA LEITURA</small>
+                      <strong>{latest?.motivo ?? "Aguardando leituras"}</strong>
                     </div>
                     <div>
                       <small>TÓPICO MQTT</small>
                       <strong>silo/dados</strong>
                     </div>
                     <div>
-                      <small>ÚLTIMA LEITURA</small>
-                      <strong>{readingAge}</strong>
+                      <small>GÁS (ADC)</small>
+                      <strong>{latest ? latest.gasRaw : "—"}</strong>
                     </div>
                   </div>
                   <div className="alert-copy">
                     <Icon name="history" size={20} />
                     <div>
-                      <strong>Gravação automática das mensagens recebidas</strong>
+                      <strong>Por que esta leitura foi classificada assim?</strong>
                       <p>
-                        Cada leitura válida do ESP32 é armazenada junto com o horário, o tópico e o
-                        payload original. O volume mantém os dados após reiniciar os containers.
+                        {latest?.motivo ?? "A classificação aparecerá quando o ESP32 enviar a primeira leitura válida."}
                       </p>
                     </div>
                   </div>
                   <p className="disclaimer">
-                    Para preservar o histórico, use <strong>docker compose down</strong> sem a
-                    opção <strong>-v</strong>.
+                    Treine o Isolation Forest com pelo menos 30 janelas normais de 30 segundos para habilitar a detecção
+                    de padrões anômalos. Uma subida de 2 °C no ar acima da linha de base também
+                    dispara um alerta, mesmo antes do treino.
                   </p>
                 </div>
               </div>
             </article>
             <SiloDiagram />
-          </section>
+          </section>}
 
-          <section className="history-section">
+          {activeTarget === "history" && <section className="history-section" id="history">
             <div className="section-heading">
               <div>
                 <span className="eyebrow">REGISTRO DE EVENTOS</span>
@@ -847,7 +911,7 @@ export default function App() {
                     <th>Temp. dos grãos</th>
                     <th>Temp. do ar</th>
                     <th>Diferença</th>
-                    <th>Registro</th>
+                    <th>Classificação</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -855,14 +919,14 @@ export default function App() {
                     <tr key={reading.id}>
                       <td>{formatTimestamp(reading.receivedAt)}</td>
                       <td>
-                        <span className="event-indicator event-3" />
+                        <span className={`event-indicator ${reading.status === "NORMAL" ? "event-3" : "event-1"}`} />
                         {reading.topic}
                       </td>
                       <td>{formatNumber(reading.tempGrao)} °C</td>
                       <td>{formatNumber(reading.tempAr)} °C</td>
                       <td>{formatNumber(reading.diferenca, 1, true)} °C</td>
                       <td>
-                        <span className="classification class-normal">Salvo</span>
+                        <span className={`classification ${reading.status === "NORMAL" ? "class-normal" : "class-anomalia"}`} title={reading.motivo}>{reading.status}</span>
                       </td>
                     </tr>
                   )) : (
@@ -873,7 +937,23 @@ export default function App() {
                 </tbody>
               </table>
             </div>
-          </section>
+          </section>}
+          {activeTarget === "analysis" && trainingMessage && <p role="status" className="training-message">{trainingMessage}</p>}
+          {activeTarget === "settings" && <section className="history-section settings-section" id="settings">
+            <div className="section-heading">
+              <div>
+                <span className="eyebrow">CONFIGURAÇÕES DO SISTEMA</span>
+                <h2>Conexões e armazenamento</h2>
+                <p>Estado informado pelos serviços conectados ao painel</p>
+              </div>
+            </div>
+            <div className="settings-grid">
+              <div><small>API</small><strong>{health?.apiConnected ? "Online" : "Indisponível"}</strong></div>
+              <div><small>TRANSPORTE</small><strong>{mqttConnected ? "MQTT conectado" : "MQTT desconectado"}</strong></div>
+              <div><small>ARMAZENAMENTO</small><strong>{health?.database ?? "Sem informação"}</strong></div>
+              <div><small>TÓPICO DE LEITURA</small><strong>silo/dados</strong></div>
+            </div>
+          </section>}
           <footer>
             <span>SILO SENSE • Projeto acadêmico CESAR School</span>
             <span>Telemetria MQTT • Banco SQLite persistente</span>

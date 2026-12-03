@@ -10,10 +10,10 @@
 #include <DHT.h>
 
 // ===== Configurações =====
-#define WIFI_SSID "uaifai-tiradentes"
-#define WIFI_PASS "bemvindoaocesar"
+#define WIFI_SSID "SW_Quartos"
+#define WIFI_PASS "Familia@253125"
 // Use o IPv4 da máquina Windows na rede local (nao o IP interno do container).
-#define MQTT_SERVER "192.168.0.9"
+#define MQTT_SERVER "192.168.0.8"
 #define MQTT_PORT 1883
 #define MQTT_TOPIC "silo/dados"
 

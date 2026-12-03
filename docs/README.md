@@ -3,13 +3,22 @@
 Este guia reúne a visão do projeto, configuração, inicialização, testes e
 explicação de cada tecnologia usada no monitoramento do silo.
 
+O artigo técnico e seu apêndice de código-fonte estão em
+[`Projeto_Embarcados_Grupo1.tex`](Projeto_Embarcados_Grupo1.tex). Compile-o a
+partir desta pasta com uma distribuição LaTeX instalada:
+
+```bash
+pdflatex -interaction=nonstopmode Projeto_Embarcados_Grupo1.tex
+pdflatex -interaction=nonstopmode Projeto_Embarcados_Grupo1.tex
+```
+
 ## Índice
 
 - [Visão geral](#visão-geral)
 - [Arquitetura e fluxo dos dados](#arquitetura-e-fluxo-dos-dados)
 - [Tecnologias e responsabilidades](#tecnologias-e-responsabilidades)
 - [Pré-requisitos](#pré-requisitos)
-- [Executar pelo Git Bash](#executar-pelo-git-bash)
+- [Executar o backend](#executar-o-backend)
 - [Enviar uma leitura MQTT de teste](#enviar-uma-leitura-mqtt-de-teste)
 - [Formato das mensagens MQTT](#formato-das-mensagens-mqtt)
 - [API HTTP](#api-http)
@@ -80,107 +89,50 @@ fluxos de automação.
 - ESP32 configurado no PlatformIO, se for usar sensores reais.
 - ESP32 e computador conectados à mesma rede local para comunicar com o broker.
 
-## Executar pelo Git Bash
+## Executar o backend
 
 Os comandos abaixo são para o **Git Bash**, aberto na raiz do repositório.
-Nesse terminal, os caminhos usam `/`, como em `applications/backend/...`.
-
-### 1. Iniciar o Mosquitto
-
-Neste ambiente, o broker já existe como container `mosquitto`. Para iniciá-lo,
-se estiver parado:
+Inicie a API e o broker MQTT:
 
 ```bash
-docker start mosquitto
+docker compose -f applications/docker-compose.yml up --build -d
 ```
 
-O comando não recria nem reinicia um broker que já esteja rodando. Confirme o
-estado e a porta:
+Confira a API em <http://localhost:3001/api/health> e veja o estado dos
+serviços:
 
 ```bash
-docker ps --filter name=mosquitto
+docker compose -f applications/docker-compose.yml ps
+docker compose -f applications/docker-compose.yml logs -f api mosquitto
 ```
 
-Deve aparecer a porta publicada `1883->1883`.
-
-Se estiver configurando outra máquina sem esse container, inicie o broker
-definido pelo Compose junto com a API e o painel:
+O Compose também inicia o painel web. Para parar os serviços sem apagar os
+dados SQLite:
 
 ```bash
-docker compose -p silo-dashboard -f applications/backend/mosquitto/docker-compose.yml up -d --build mosquitto api frontend
+docker compose -f applications/docker-compose.yml down
 ```
 
-**Não execute esse segundo comando enquanto outro container já estiver usando
-o nome `mosquitto` ou a porta `1883`.** No ambiente atual, use `docker start
-mosquitto` e inicie somente a API e o painel nos passos seguintes.
-
-### 2. Iniciar API e painel
-
-```bash
-docker compose -p silo-dashboard -f applications/backend/mosquitto/docker-compose.yml up -d --build api frontend
-```
-
-Esse comando pode ser repetido após mudanças no código para reconstruir as
-imagens. Para ver o estado:
-
-```bash
-docker compose -p silo-dashboard -f applications/backend/mosquitto/docker-compose.yml ps
-```
-
-### 3. Conferir os endereços
-
-```bash
-curl http://localhost:3001/api/health
-```
-
-O resultado esperado inclui `"apiConnected": true` e `"mqttConnected": true`.
-Endereços locais:
-
-- Painel: <http://localhost:8443>
-- Saúde da API: <http://localhost:3001/api/health>
-- Node-RED, se estiver em execução: <http://localhost:1880>
-
-### 4. Parar sem apagar os dados
-
-Para parar a API e o painel, mantendo o volume do banco:
-
-```bash
-docker compose -p silo-dashboard -f applications/backend/mosquitto/docker-compose.yml down
-```
-
-Não acrescente `-v`: essa opção remove volumes e apaga o banco persistido.
-Esse comando não para um broker criado por outro projeto Compose. Se necessário,
-pare o container Mosquitto separadamente pelo Docker Desktop.
+Não acrescente `-v`: essa opção remove os volumes persistidos.
 
 ## Enviar uma leitura MQTT de teste
 
-O script de teste prepara um JSON, publica no tópico `silo/dados` e verifica se
-a leitura chegou ao histórico pela API. Como o Git Bash está no Windows, use
-`cygpath -w` para converter o caminho do script para o formato esperado pelo
-PowerShell:
-
 ```bash
-SCRIPT_PATH=$(cygpath -w applications/backend/send-test-mqtt.ps1)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SCRIPT_PATH"
+docker compose -f applications/docker-compose.yml exec -T mosquitto \
+  mosquitto_pub -h localhost -t silo/dados \
+  -m '{"temp_grao":30,"temp_ar":25,"umid_ar":57}'
 ```
 
-Para enviar valores próprios:
+Confirme que a mensagem foi gravada:
 
 ```bash
-SCRIPT_PATH=$(cygpath -w applications/backend/send-test-mqtt.ps1)
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$SCRIPT_PATH" -TempGrao 30 -TempAr 25 -Umidade 57
+curl http://localhost:3001/api/readings/latest
 ```
-
-O script informa se a publicação e a gravação foram confirmadas. O registro de
-teste fica no histórico e aparece no painel; uma leitura posterior do ESP32
-atualiza os valores atuais. `-ExecutionPolicy Bypass` vale apenas para esse
-processo PowerShell e não altera a política permanente do computador.
 
 Para acompanhar os serviços em tempo real:
 
 ```bash
-docker logs -f silo-api
-docker logs -f mosquitto
+docker compose -f applications/docker-compose.yml logs -f api mosquitto
 ```
 
 Use `Ctrl+C` para sair da visualização dos logs.
@@ -188,26 +140,25 @@ Use `Ctrl+C` para sair da visualização dos logs.
 ## Formato das mensagens MQTT
 
 - **Broker**: Mosquitto, porta `1883`.
-- **Tópico**: `silo/dados`.
-- **Payload**: objeto JSON UTF-8.
-
-Exemplo:
+- **Tópico de leitura**: `silo/dados`.
+- **Tópico de alerta**: `silo/alerta`.
+- **Payload**: objeto JSON UTF-8 com os campos obrigatórios abaixo.
 
 ```json
-{"temp_grao":29.4,"temp_ar":25.0,"umid_ar":60,"diferenca":4.4}
+{"temp_grao":29.4,"temp_ar":25.0,"umid_ar":60,"gas_raw":150}
 ```
 
 | Campo | Tipo | Significado |
 | --- | --- | --- |
-| `temp_grao` | número ou ausente | Temperatura dos grãos, em °C |
-| `temp_ar` | número ou ausente | Temperatura do ar, em °C |
-| `umid_ar` | número ou ausente | Umidade relativa do ar, em % |
-| `diferenca` | número ou ausente | `temp_grao - temp_ar`, em °C |
+| `temp_grao` | número | Temperatura dos grãos, entre -5 e 85 °C |
+| `temp_ar` | número | Temperatura do ar, entre -5 e 60 °C |
+| `umid_ar` | número | Umidade relativa, entre 0 e 100% |
+| `gas_raw` | inteiro ou ausente | Leitura bruta do sensor de gás; padrão `0` |
 
-Se `diferenca` não vier, a API calcula o valor quando as duas temperaturas
-estiverem presentes. Mensagens parciais também são armazenadas se tiverem pelo
-menos um campo numérico reconhecido. JSON inválido ou sem valores reconhecidos
-não é gravado.
+A API calcula `diferenca` como `temp_grao - temp_ar`. Mensagens JSON inválidas,
+incompletas ou com valores fora dos limites são ignoradas. Leituras válidas são
+classificadas e publicadas no SQLite; classificações diferentes de `NORMAL`
+também geram uma mensagem em `silo/alerta`.
 
 ## API HTTP
 
@@ -215,10 +166,11 @@ As respostas são JSON. Endpoints disponíveis:
 
 | Método e rota | Resultado |
 | --- | --- |
-| `GET /api/health` | Estado da API, conexão MQTT e horário da leitura mais recente |
+| `GET /api/health` | Estado da API, conexão MQTT e armazenamento SQLite |
 | `GET /api/readings/latest` | Leitura mais recente ou `null` antes da primeira |
 | `GET /api/readings/recent?limit=12` | Histórico recente; `limit` de 1 a 100 |
-| `GET /api/readings?hours=24&points=300` | Leituras agrupadas para gráficos; `hours` de 1 a 168 e `points` de 1 a 1000 |
+| `GET /api/readings?hours=24&points=300` | Leituras do período, reduzidas ao número aproximado de pontos solicitado |
+| `POST /api/ai/train` | Treina o Isolation Forest com pelo menos 20 leituras |
 
 Exemplos no Git Bash:
 
@@ -226,6 +178,7 @@ Exemplos no Git Bash:
 curl http://localhost:3001/api/readings/latest
 curl "http://localhost:3001/api/readings/recent?limit=12"
 curl "http://localhost:3001/api/readings?hours=24&points=300"
+curl -X POST http://localhost:3001/api/ai/train
 ```
 
 O Vite encaminha solicitações do painel em `/api` para a API. Isso permite que
@@ -234,10 +187,10 @@ ao banco ou ao broker.
 
 ## Banco de dados e persistência
 
-A API cria automaticamente a tabela `readings`, com horário de recebimento,
-tópico, valores dos sensores e payload MQTT original. O arquivo fica em
-`/data/telemetry.sqlite` dentro do container da API; o diretório `/data` é
-montado no volume Docker `telemetry-data`.
+A API cria automaticamente a tabela `readings`, com timestamp, valores dos
+sensores, classificação e motivo. O arquivo SQLite fica em `/data/silo.db` e o
+modelo treinado em `/data/modelo_silo.pkl`; `/data` é montado no volume Docker
+`telemetry-data`.
 
 Esse volume permanece quando o container para ou é reconstruído. Evite
 `docker compose down -v` para não apagá-lo. A API fornece leituras recentes e
@@ -246,18 +199,19 @@ gráficos.
 
 ## ESP32 e sensores
 
-O firmware está em `Esp32/src/main.cpp`; o perfil e as bibliotecas do PlatformIO
-estão em `Esp32/platformio.ini`.
+O firmware está em `esp32-esp8266/src/main.cpp`; o perfil e as bibliotecas do
+PlatformIO estão em `esp32-esp8266/platformio.ini`.
 
 | Componente | Configuração atual |
 | --- | --- |
 | DS18B20 | Barramento OneWire no GPIO 4 |
 | DHT11 | GPIO 15 |
-| Wi-Fi | SSID e senha definidos no início de `main.cpp` |
+| Wi-Fi | Configure localmente em `src/secrets.h` |
 | Broker MQTT | Endereço IP da máquina que publica a porta `1883` |
 | Publicação MQTT | Tópico `silo/dados`, a cada aproximadamente 2 segundos |
 
-Antes de gravar o firmware, ajuste SSID, senha e `MQTT_SERVER` para a sua rede.
+Antes de gravar o firmware, copie `src/secrets.h.example` para `src/secrets.h`
+e ajuste SSID, senha e `MQTT_SERVER` para a sua rede.
 O ESP32 precisa usar o IPv4 local do computador conectado à rede, e não
 `localhost`, `127.0.0.1` ou o endereço interno do container. O endereço do
 computador pode mudar; confirme-o com `ipconfig`. Nunca publique senhas de
@@ -272,28 +226,29 @@ mutex.
 
 ### Firmware PlatformIO
 
-Com a extensão PlatformIO no VS Code, abra `Esp32` como projeto e use os comandos
+Com a extensão PlatformIO no VS Code, abra `esp32-esp8266` como projeto e use os comandos
 PlatformIO **Build**, **Upload** e **Monitor**. O monitor serial usa `115200
 baud`. Com o CLI instalado, a compilação também pode ser feita assim no Git
 Bash:
 
 ```bash
-cd Esp32
+cd esp32-esp8266
 pio run
 ```
 
 ### API
 
-Os testes unitários de parsing e armazenamento SQLite ficam em
-`applications/backend/api/tests`:
+O container usa Python 3.11 e instala FastAPI, Uvicorn, Paho MQTT, Pandas,
+scikit-learn e joblib a partir de
+`applications/backend/api/requirements.txt`. SQLite vem com a biblioteca padrão
+do Python.
+
+Para reconstruir e conferir a API:
 
 ```bash
-cd applications/backend/api
-python -m unittest discover -s tests -v
+docker compose -f applications/docker-compose.yml up --build -d
+curl http://localhost:3001/api/health
 ```
-
-O container da API instala `paho-mqtt` por meio do arquivo
-`applications/backend/api/requirements.txt`.
 
 ### Front-end
 
@@ -317,32 +272,31 @@ O Vite inicia na porta `8443` e usa o proxy configurado em `vite.config.ts`.
 
 ### `docker start mosquitto` diz que não encontrou o container
 
-Confirme se o Docker Desktop está aberto. Em uma instalação sem container
-Mosquitto existente, use o comando Compose de primeira execução descrito em
-[Executar pelo Git Bash](#executar-pelo-git-bash).
+Confirme se o Docker Desktop está aberto e inicie os serviços conforme
+[Executar o backend](#executar-o-backend).
 
-### API indica `"mqttConnected": false`
+### API indica `"mqtt_connected": false`
 
 Confira se a porta `1883` está publicada e leia os logs:
 
 ```bash
-docker ps --filter name=mosquitto
-docker logs --tail 100 silo-api
-docker logs --tail 100 mosquitto
+docker compose -f applications/docker-compose.yml ps
+docker compose -f applications/docker-compose.yml logs --tail 100 api mosquitto
 ```
 
-A API está configurada para acessar o broker já publicado pelo host em
-`host.docker.internal:1883`. Verifique se nenhum outro container ou serviço
-está usando essa porta.
+A API acessa o broker pelo serviço `mosquitto` dentro da rede Docker. Se a
+porta `1883` já estiver ocupada no host, pare o serviço que a utiliza antes de
+iniciar o Compose.
 
 ### O painel não recebe leituras
 
 1. Verifique se o ESP32 e o computador estão na mesma rede.
 2. Confirme o IPv4 em `MQTT_SERVER` no firmware e faça novo upload.
 3. Confirme que o broker recebe mensagens no tópico `silo/dados`.
-4. Envie uma leitura de teste com o script desta documentação.
-5. Confira o estado da API em `http://localhost:3001/api/health` e os logs de
-   `silo-api`.
+4. Envie uma leitura de teste conforme a seção
+   [Enviar uma leitura MQTT de teste](#enviar-uma-leitura-mqtt-de-teste).
+5. Confira o estado da API em `http://localhost:3001/api/health` e consulte os
+   logs do serviço `api` com Docker Compose.
 
 Se o firewall do Windows bloquear conexões, permita tráfego TCP de entrada na
 porta `1883` para a rede privada.
@@ -353,14 +307,14 @@ porta `1883` para a rede privada.
 .
 ├── docs/
 │   └── README.md                 # Guia completo
-├── Esp32/
+├── esp32-esp8266/
 │   ├── platformio.ini            # Placa e bibliotecas
 │   └── src/main.cpp              # Firmware ESP32
 ├── applications/
+│   ├── docker-compose.yml        # API e broker MQTT
 │   ├── backend/
 │   │   ├── api/                  # API, SQLite e testes
-│   │   ├── mosquitto/            # Compose, Mosquitto e dados do Node-RED
-│   │   └── send-test-mqtt.ps1    # Publica e verifica uma leitura de teste
+│   │   └── mosquitto/            # Configuração do broker
 │   └── frontend/                 # Painel React, Vite e TypeScript
 └── schematics/                   # Diagramas e fotos do protótipo
 ```

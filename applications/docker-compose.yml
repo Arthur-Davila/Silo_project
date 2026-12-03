@@ -1,0 +1,60 @@
+name: silo
+
+services:
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: silo-mosquitto
+    restart: unless-stopped
+    ports:
+      - "1883:1883"
+    volumes:
+      - ./backend/mosquitto/config:/mosquitto/config
+
+  api:
+    build: ./backend/api
+    container_name: silo-api
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+      - ANALYSIS_INTERVAL_SECONDS=30
+      - SILO_HOT_AIR_DELTA_C=2.0
+      - DB_PATH=/data/silo.db
+      - MODEL_PATH=/data/modelo_silo.pkl
+    volumes:
+      - telemetry-data:/data
+    depends_on:
+      - mosquitto
+
+  frontend:
+    build: ./frontend
+    container_name: silo-frontend
+    restart: unless-stopped
+    ports:
+      - "8443:8443"
+    environment:
+      - VITE_API_PROXY_TARGET=http://api:3001
+      - VITE_USE_POLLING=true
+    volumes:
+      - ./frontend/src:/app/src
+    depends_on:
+      - api
+
+  nodered:
+    image: nodered/node-red:latest
+    container_name: silo-nodered
+    restart: unless-stopped
+    ports:
+      - "1880:1880"
+    environment:
+      - TZ=America/Recife
+    volumes:
+      - nodered-data:/data
+    depends_on:
+      - mosquitto
+
+volumes:
+  telemetry-data:
+  nodered-data:

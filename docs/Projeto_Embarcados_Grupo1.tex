@@ -1,0 +1,211 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[brazil,english]{babel}
+\usepackage[margin=1.65cm]{geometry}
+\usepackage{graphicx}
+\usepackage{multicol}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+\usepackage{caption}
+\setlength{\columnsep}{0.7cm}
+\setlength{\parindent}{1em}
+\setlength{\parskip}{0.15em}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=black}
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  breaklines=true,
+  breakatwhitespace=false,
+  numbers=left,
+  numberstyle=\tiny\color{gray},
+  numbersep=6pt,
+  frame=single,
+  showstringspaces=false,
+  tabsize=4,
+  columns=fullflexible,
+  inputencoding=utf8,
+  literate=
+    {á}{{\'a}}1 {à}{{\`a}}1 {â}{{\^a}}1 {ã}{{\~a}}1
+    {é}{{\'e}}1 {ê}{{\^e}}1 {í}{{\'i}}1
+    {ó}{{\'o}}1 {ô}{{\^o}}1 {õ}{{\~o}}1 {ú}{{\'u}}1
+    {ç}{{\c c}}1 {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1
+    {Ó}{{\'O}}1 {Ú}{{\'U}}1 {Ç}{{\c C}}1
+    {°}{{\textdegree}}1 {–}{{--}}1
+}
+
+\title{\textbf{Silo Sense: Detector de Anomalia de Silo com ESP32, MQTT e Aprendizado de Máquina}}
+\author{Arthur Apolinário D'Ávila\\CESAR School, Recife, Brasil}
+\date{Sistemas Embarcados -- 2026.1}
+
+\begin{document}
+\maketitle
+
+\selectlanguage{brazil}
+\noindent\textbf{Resumo.}
+Este trabalho descreve o Silo Sense, um protótipo IoT para monitorar condições
+térmicas e ambientais em um silo experimental. Um ESP32 executa tarefas
+concorrentes em FreeRTOS para adquirir temperatura dos grãos com o DS18B20 e
+temperatura e umidade do ar com o DHT11. As leituras são transmitidas por Wi-Fi
+e MQTT para um broker Mosquitto, consumidas por uma API Python/FastAPI,
+classificadas por regras determinísticas e, quando treinado, pelo algoritmo
+\textit{Isolation Forest}. A API persiste os dados em SQLite e oferece endpoints
+HTTP para um dashboard construído com React, TypeScript e Vite. O artigo
+apresenta a arquitetura e os testes de integração de software disponíveis,
+distinguindo-os de medições físicas ainda não quantificadas.
+
+\noindent\textbf{Palavras-chave:} ESP32; IoT; FreeRTOS; MQTT; silo; Isolation Forest.
+
+\selectlanguage{english}
+\noindent\textbf{Abstract.}
+This paper describes Silo Sense, an IoT prototype for monitoring thermal and
+environmental conditions in an experimental grain silo. An ESP32 runs concurrent
+FreeRTOS tasks to acquire grain temperature with a DS18B20 sensor and air
+temperature and humidity with a DHT11 sensor. Readings are transmitted over
+Wi-Fi and MQTT to a Mosquitto broker, consumed by a Python/FastAPI service,
+classified by deterministic rules and, when trained, by an Isolation Forest
+model. The API stores data in SQLite and exposes HTTP endpoints to a dashboard
+built with React, TypeScript, and Vite. The paper reports available software
+integration tests and distinguishes them from physical measurements that have
+not yet been quantified.
+
+\noindent\textbf{Keywords:} ESP32; IoT; FreeRTOS; MQTT; grain silo; anomaly detection.
+\selectlanguage{brazil}
+
+\begin{multicols}{2}
+\section{Introdução}
+A deterioração de grãos armazenados pode ser favorecida por elevação de
+temperatura, umidade e atividade biológica. O monitoramento periódico e
+localizado permite observar mudanças ambientais que merecem investigação,
+embora sensores de baixo custo não substituam procedimentos de segurança ou
+instrumentação calibrada.
+
+O Silo Sense foi proposto como protótipo didático para aquisição e visualização
+contínua de dados de um silo experimental. Seus objetivos são: (i) medir a
+temperatura da massa de grãos e as condições do ar; (ii) transmitir leituras
+sem fio utilizando Wi-Fi e MQTT; (iii) armazenar e visualizar o histórico; e
+(iv) sinalizar condições fora dos padrões definidos e investigar detecção de
+anomalias não supervisionada.
+
+\section{Metodologia e Arquitetura do Sistema}
+\subsection{Hardware e aquisição}
+A unidade de processamento é um ESP32 DevKit V1. O sensor DS18B20 está ligado
+ao barramento OneWire no GPIO 4; o circuito representado no esquemático utiliza
+resistor pull-up de 5,1\,k$\Omega$ entre DATA e 3,3\,V. O DHT11, responsável
+pela temperatura e umidade relativa do ar, utiliza o GPIO 15. O diagrama e a
+fotografia de montagem estão apresentados nas Figuras~\ref{fig:esquematico} e
+\ref{fig:montagem}.
+
+\begin{center}
+\includegraphics[width=\columnwidth,height=5.1cm,keepaspectratio]{../schematics/SchemaEsp32.png}
+\captionof{figure}{Esquemático do ESP32 e dos sensores.}
+\label{fig:esquematico}
+\end{center}
+
+\begin{center}
+\includegraphics[width=\columnwidth,height=5.1cm,keepaspectratio]{../schematics/FotoProtoboard.jpeg}
+\captionof{figure}{Montagem física documentada do protótipo.}
+\label{fig:montagem}
+\end{center}
+
+\subsection{Firmware concorrente}
+O firmware é implementado em C++ com Arduino Framework e FreeRTOS. Duas tarefas
+no Core 1 realizam as leituras do DS18B20 e do DHT11. Uma tarefa no Core 0
+estabelece Wi-Fi e mantém o cliente MQTT, publicando a cada aproximadamente
+dois segundos; outra tarefa no Core 0 apresenta informações no monitor serial.
+As leituras compartilhadas são protegidas por um mutex. Os pinos e períodos
+estão definidos no código-fonte incluído no Apêndice~A.
+
+\subsection{Mensageria e aplicação}
+O broker Mosquitto recebe mensagens JSON em \texttt{silo/dados}. O backend
+Python utiliza Paho MQTT para assinar esse tópico, valida os campos e faixas
+físicas, calcula a diferença entre temperatura dos grãos e do ar e grava as
+leituras em SQLite. Leituras classificadas como diferentes de NORMAL geram uma
+publicação JSON em \texttt{silo/alerta}. O dashboard React/TypeScript, servido
+por Vite, consulta a API HTTP para apresentar indicadores, gráficos e histórico.
+No estado atual, o painel obtém as atualizações por consulta periódica à API;
+não assina diretamente \texttt{silo/alerta}.
+
+\subsection{Classificação}
+O backend aplica primeiro regras determinísticas: diferença térmica maior ou
+igual a 3,5\,°C resulta em CRITICO; valor bruto de gás maior que 2200 resulta
+em ALERTA. Em seguida, se existir um modelo treinado, utiliza
+\textit{Isolation Forest} do scikit-learn com as variáveis
+\texttt{temp\_grao}, \texttt{temp\_ar}, \texttt{diferenca}, \texttt{umid\_ar}
+e \texttt{gas\_raw}. O treinamento requer ao menos 20 leituras, pode usar até
+500 amostras e define contaminação de 5\%. A detecção baseada no modelo depende
+da coleta representativa e do acionamento explícito do endpoint de treinamento;
+não se presume modelo previamente treinado.
+
+\section{Resultados e Discussão}
+O repositório contém o esquemático e a fotografia de um protótipo de bancada
+montado em garrafa PET com grãos, sensores e ESP32, além do firmware com
+aquisição concorrente e uma pilha de software executável com Docker Compose.
+Os testes de integração de software anteriormente executados confirmaram a
+compilação do firmware PlatformIO, o build do front-end, o estado online da API
+com conexão MQTT e a persistência de uma mensagem de teste publicada via Paho.
+Uma mensagem de teste com temperatura dos grãos de 29,4\,°C, temperatura do ar
+de 25,0\,°C e umidade de 60\% produziu diferença calculada de 4,4\,°C e foi
+classificada pela regra implementada como CRITICO, com registro retornado pelo
+endpoint de leitura mais recente.
+
+Esses resultados validam o percurso de software entre broker, API,
+classificação determinística e banco de dados; não constituem uma medição de
+latência do sensor físico nem uma validação estatística do Isolation Forest.
+Embora exista uma fotografia do protótipo experimental, o repositório não
+apresenta série temporal controlada, protocolo quantitativo de aquecimento,
+calibração de gás, métricas de estabilidade do MQTT ou resultados de treino e
+teste do modelo. Portanto, não são atribuídos valores de latência, acurácia ou
+estabilidade que não tenham sido medidos. A demonstração completa deve coletar
+dados com sensores reais, registrar timestamps e repetir os ensaios sob
+condições normais e de anomalia.
+
+\section{Conclusão e Trabalhos Futuros}
+O Silo Sense integra aquisição ESP32/FreeRTOS, Wi-Fi, MQTT, backend FastAPI,
+SQLite, classificação por regras e uma interface React. A integração de
+software foi exercitada com uma mensagem MQTT de teste e o firmware e a
+interface foram compilados. O próximo passo é executar ensaios controlados no
+silo de garrafa PET com grãos e documentar leituras e latências reais. Também
+estão planejadas a integração do sensor de gases MQ-135 em entrada ADC adequada,
+a apresentação mais imediata dos alertas e a investigação de suporte IPv6 na
+rede. O modelo Isolation Forest deve ser treinado e avaliado com dados
+representativos antes de ser considerado validado.
+
+\section*{Declaração de Uso de IA}
+\noindent Declaro que utilizei as ferramenta(s) de Inteligência Artificial [GitHub Copilot] neste trabalho/atividade para revisão textual e organização da documentação. O uso ocorreu na etapa de redação do relatório técnico e documentação do repositório. Revisei criticamente o conteúdo gerado e assumo a responsabilidade integral pela versão final apresentada.
+
+\section*{Referências}
+\begin{enumerate}
+\item CESAR School. \textit{Projeto Sistemas Embarcados com ESP32: instruções
+da disciplina e critérios de entrega}. 2026.
+\item Espressif Systems. \textit{ESP-IDF Programming Guide: FreeRTOS}.
+\url{https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/freertos.html}.
+\item Eclipse Foundation. \textit{Eclipse Mosquitto}.
+\url{https://mosquitto.org/documentation/}.
+\item Scikit-learn developers. \textit{IsolationForest}.
+\url{https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.IsolationForest.html}.
+\item FastAPI. \textit{FastAPI Documentation}.
+\url{https://fastapi.tiangolo.com/}.
+\end{enumerate}
+\end{multicols}
+
+\appendix
+\section{Códigos-fonte}
+Os listados abaixo são carregados diretamente dos arquivos reais do
+repositório. Ao compilar este artigo a partir do diretório \texttt{docs/}, o
+apêndice contém o conteúdo integral e atualizado dos quatro módulos.
+
+\subsection{Firmware ESP32}
+\lstinputlisting[language=C++,caption={Firmware do ESP32.}]{../esp32-esp8266/src/main.cpp}
+
+\subsection{API MQTT e HTTP}
+\lstinputlisting[language=Python,caption={API FastAPI e integração MQTT.}]{../applications/backend/api/api.py}
+
+\subsection{Detecção de anomalias}
+\lstinputlisting[language=Python,caption={Treinamento e avaliação do Isolation Forest.}]{../applications/backend/api/ai_model.py}
+
+\subsection{Persistência SQLite}
+\lstinputlisting[language=Python,caption={Inicialização e operações do banco SQLite.}]{../applications/backend/api/database.py}
+
+\end{document}
